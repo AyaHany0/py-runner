@@ -63,7 +63,7 @@ kbd{background:rgba(255,255,255,.25);border-radius:4px;padding:0 5px;font-size:1
           <option value="">أمثلة…</option>
           <option value="ex-rk4">Swing – Runge-Kutta</option>
           <option value="ex-pbp">Swing – Point by Point</option>
-        </select></div>
+        </select><button class="ghost" id="clearCode">مسح الكود</button></div>
       </div>
       <textarea id="code" spellcheck="false"></textarea>
     </div>
@@ -250,6 +250,7 @@ async function run(){
 }
 
 $('run').onclick = run;
+$('clearCode').onclick = () => { $('code').value = ''; renderParams(); $('code').focus(); };
 $('clear').onclick = () => { $('out').textContent = ''; $('plots').innerHTML = ''; };
 $('ex').onchange = e => { if (!e.target.value) return; $('code').value = $(e.target.value).textContent.trim() + '\n'; renderParams(); e.target.value = ''; };
 let tm; $('code').addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(renderParams, 400); });
