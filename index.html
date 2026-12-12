@@ -52,6 +52,7 @@ kbd{background:rgba(255,255,255,.25);border-radius:4px;padding:0 5px;font-size:1
   <div class="logo">Py</div>
   <h1>Python Runner<small>اكتب كود بايثون وشغّله في المتصفح</small></h1>
   <span id="status" class="pill busy">بيحمّل Python…</span>
+  <button class="ghost" id="copyRep" hidden>نسخ التقرير</button>
   <button class="ghost" id="retry" hidden>إعادة المحاولة ↻</button>
   <button id="run" disabled>Run ▶<kbd>Ctrl+Enter</kbd></button>
 </header>
@@ -260,35 +261,85 @@ $('code').addEventListener('keydown', e => {
 
 $('code').value = $('ex-rk4').textContent.trim() + '\n';
 renderParams();
-const VERSIONS = ['0.26.4', '0.25.1', '0.24.1'];
-let attempt = 0, loadedVer = null;
+// ملاحظة: إصدار واحد بس. تحميل إصدار تاني في نفس الصفحة بيخلط ملفات الإصدارين
+// (pyodide.js بيعيد استخدام pyodide.asm.js القديم) — عشان كده "إعادة المحاولة" بتعمل reload.
+const PYV = '0.26.4';
+const CDN = 'https://cdn.jsdelivr.net/pyodide/v' + PYV + '/full/';
+// مصادر بديلة لمكتبة بايثون القياسية: لو وصلت ناقصة أو محجوبة، Python بيقف بـ exit(1)
+const STDLIB_SRC = [
+  CDN + 'python_stdlib.zip',
+  'https://fastly.jsdelivr.net/pyodide/v' + PYV + '/full/python_stdlib.zip',
+  'https://unpkg.com/pyodide@' + PYV + '/python_stdlib.zip',
+  'pyodide/python_stdlib-' + PYV + '.bin',   // نسخة على نفس الموقع (امتداد مختلف عشان فلاتر ملفات .zip)
+];
+const RETRY = sessionStorage.getItem('pyRetry') === '1';
+sessionStorage.removeItem('pyRetry');
+const report = [];
+
 const loadScript = src => new Promise((ok, bad) => {
   const el = document.createElement('script');
   el.src = src; el.onload = ok;
   el.onerror = () => bad(new Error('تحميل ملف Pyodide فشل (شبكة أو حاجب إعلانات)'));
   document.head.appendChild(el);
 });
+const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, bad) => setTimeout(() => bad(new Error(msg)), ms))]);
+const hex = b => Array.from(b.slice(0, 4), x => x.toString(16).padStart(2, '0')).join(' ');
+
+// zip سليم = بيبدأ بـ PK\3\4 وفي آخره سجل نهاية الفهرس PK\5\6 (بيكشف الملف المقطوع أو صفحة HTML)
+function zipOk(b){
+  if (b.length < 1e6 || b[0] !== 0x50 || b[1] !== 0x4b || b[2] !== 3 || b[3] !== 4) return false;
+  for (let i = b.length - 22; i >= Math.max(0, b.length - 66000); i--)
+    if (b[i] === 0x50 && b[i+1] === 0x4b && b[i+2] === 5 && b[i+3] === 6) return true;
+  return false;
+}
+
+async function fetchStdlib(){
+  for (const url of STDLIB_SRC){
+    try{
+      const r = await withTimeout(fetch(url, RETRY ? {cache: 'reload'} : {}), 60000, 'انتهى الوقت');
+      const b = new Uint8Array(await r.arrayBuffer());
+      const ok = r.ok && zipOk(b);
+      report.push('stdlib ' + (ok ? '✓' : '✗') + ' ' + url + '\n   HTTP ' + r.status + ' | ' + b.length + ' bytes | أول بايتات: ' + hex(b) + ' | ' + (r.headers.get('content-type') || '-'));
+      if (ok) return URL.createObjectURL(new Blob([b], {type: 'application/zip'}));
+    }catch(e){ report.push('stdlib ✗ ' + url + '\n   ' + (e.message || e)); }
+  }
+  throw new Error('ملف مكتبة بايثون (python_stdlib.zip) مش بيوصل سليم من أي مصدر — غالبًا الشبكة أو DNS أو حاجب إعلانات بيحجبه');
+}
+
 async function boot(){
-  const v = VERSIONS[attempt % VERSIONS.length];
-  const base = 'https://cdn.jsdelivr.net/pyodide/v' + v + '/full/';
-  $('retry').hidden = true; $('run').disabled = true;
-  setStatus('بيحمّل Python ' + v + '…', 'busy');
+  $('run').disabled = true;
+  setStatus('بيحمّل Python…', 'busy');
+  // نلقط رسائل Pyodide/Python وقت التشغيل (زي "Fatal Python error") عشان تظهر في التقرير
+  const logs = [], oe = console.error, ow = console.warn;
+  console.error = (...a) => { logs.push(a.map(String).join(' ')); oe.apply(console, a); };
+  console.warn  = (...a) => { logs.push(a.map(String).join(' ')); ow.apply(console, a); };
   try{
     if (typeof WebAssembly !== 'object') throw new Error('المتصفح مش بيدعم WebAssembly');
-    if (loadedVer !== v){ await loadScript(base + 'pyodide.js'); loadedVer = v; }
-    py = await loadPyodide({indexURL: base});
-    setStatus('جاهز ✓ (v' + v + ')', 'ok'); $('run').disabled = false;
+    const [stdLibURL] = await Promise.all([fetchStdlib(), loadScript(CDN + 'pyodide.js')]);
+    py = await withTimeout(loadPyodide({indexURL: CDN, stdLibURL}), 120000, 'تشغيل Python أخد أكتر من دقيقتين ووقف');
+    setStatus('جاهز ✓', 'ok'); $('run').disabled = false;
     if (!matchMedia('(pointer:coarse)').matches) run();   // على الموبايل مبنشغّلش تلقائي عشان الذاكرة
   }catch(e){
-    attempt++;
-    setStatus('فشل تحميل Python', 'err'); $('retry').hidden = false;
+    setStatus('فشل تحميل Python', 'err'); $('retry').hidden = false; $('copyRep').hidden = false;
+    const fatal = logs.filter(l => /Fatal Python|Error|error|failed|fail/.test(l)).slice(0, 12);
     const o = $('out'); o.textContent = ''; const d = document.createElement('div'); d.className = 'er';
-    d.textContent = 'الخطأ: ' + (e.message || e) + '\nالإصدار: ' + v + '\nالذاكرة: ' + (navigator.deviceMemory || '؟') + ' GB\nالمتصفح: ' + navigator.userAgent +
-      '\n\nجرّب: افتحه في Chrome (مش من جوه تطبيق) أو Incognito، اقفل التطبيقات التانية، وبعدها اضغط إعادة المحاولة (هيجرّب إصدار أقدم).';
+    d.textContent = 'الخطأ: ' + (e.message || e) +
+      '\nالإصدار: ' + PYV + ' | الذاكرة: ' + (navigator.deviceMemory || '؟') + ' GB | الوقت: ' + new Date().toISOString() +
+      '\nالمتصفح: ' + navigator.userAgent +
+      '\n\n— الملفات —\n' + (report.join('\n') || '(مفيش)') +
+      '\n\n— رسائل Python/Pyodide —\n' + (fatal.join('\n') || '(مفيش)') +
+      '\n\nجرّب: اقفل الـ VPN / حاجب الإعلانات / Private DNS (الإعدادات ← الشبكة ← DNS خاص ← إيقاف)، أو جرّب شبكة تانية (واي فاي بدل الداتا)، وبعدها اضغط إعادة المحاولة. ولو فضل يفشل اضغط "نسخ التقرير" وابعته.';
     o.appendChild(d);
+  }finally{
+    console.error = oe; console.warn = ow;
   }
 }
-$('retry').onclick = boot;
+$('retry').onclick = () => { sessionStorage.setItem('pyRetry', '1'); location.reload(); };   // صفحة نضيفة بدل Pyodide فاشل
+$('copyRep').onclick = async () => {
+  const t = $('out').textContent;
+  try{ await navigator.clipboard.writeText(t); $('copyRep').textContent = 'اتنسخ ✓'; }
+  catch{ const r = document.createRange(); r.selectNodeContents($('out')); getSelection().removeAllRanges(); getSelection().addRange(r); $('copyRep').textContent = 'اختار النص وانسخه'; }
+};
 window.addEventListener('load', boot);
 </script>
 </body>
