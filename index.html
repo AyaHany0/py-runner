@@ -52,6 +52,7 @@ kbd{background:rgba(255,255,255,.25);border-radius:4px;padding:0 5px;font-size:1
   <div class="logo">Py</div>
   <h1>Python Runner<small>اكتب كود بايثون وشغّله في المتصفح</small></h1>
   <span id="status" class="pill busy">بيحمّل Python…</span>
+  <button class="ghost" id="retry" hidden>إعادة المحاولة ↻</button>
   <button id="run" disabled>Run ▶<kbd>Ctrl+Enter</kbd></button>
 </header>
 
@@ -63,7 +64,7 @@ kbd{background:rgba(255,255,255,.25);border-radius:4px;padding:0 5px;font-size:1
           <option value="">أمثلة…</option>
           <option value="ex-rk4">Swing – Runge-Kutta</option>
           <option value="ex-pbp">Swing – Point by Point</option>
-        </select><button class="ghost" id="clearCode">مسح الكود</button></div>
+        </select></div>
       </div>
       <textarea id="code" spellcheck="false"></textarea>
     </div>
@@ -172,7 +173,6 @@ plt.grid(True)
 plt.show()
 </script>
 
-<script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js" onerror="var e=document.getElementById('status');e.textContent='فشل تحميل Pyodide — محتاج إنترنت';e.className='pill err'"></script>
 <script>
 const $ = id => document.getElementById(id);
 let py = null, params = [];
@@ -250,7 +250,6 @@ async function run(){
 }
 
 $('run').onclick = run;
-$('clearCode').onclick = () => { $('code').value = ''; renderParams(); $('code').focus(); };
 $('clear').onclick = () => { $('out').textContent = ''; $('plots').innerHTML = ''; };
 $('ex').onchange = e => { if (!e.target.value) return; $('code').value = $(e.target.value).textContent.trim() + '\n'; renderParams(); e.target.value = ''; };
 let tm; $('code').addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(renderParams, 400); });
@@ -261,11 +260,36 @@ $('code').addEventListener('keydown', e => {
 
 $('code').value = $('ex-rk4').textContent.trim() + '\n';
 renderParams();
-window.addEventListener('load', async () => {
-  if (typeof loadPyodide !== 'function') return;
-  try{ py = await loadPyodide(); setStatus('جاهز ✓', 'ok'); $('run').disabled = false; run(); }
-  catch(e){ setStatus('فشل تحميل Python: ' + e.message, 'err'); }
+const VERSIONS = ['0.26.4', '0.25.1', '0.24.1'];
+let attempt = 0, loadedVer = null;
+const loadScript = src => new Promise((ok, bad) => {
+  const el = document.createElement('script');
+  el.src = src; el.onload = ok;
+  el.onerror = () => bad(new Error('تحميل ملف Pyodide فشل (شبكة أو حاجب إعلانات)'));
+  document.head.appendChild(el);
 });
+async function boot(){
+  const v = VERSIONS[attempt % VERSIONS.length];
+  const base = 'https://cdn.jsdelivr.net/pyodide/v' + v + '/full/';
+  $('retry').hidden = true; $('run').disabled = true;
+  setStatus('بيحمّل Python ' + v + '…', 'busy');
+  try{
+    if (typeof WebAssembly !== 'object') throw new Error('المتصفح مش بيدعم WebAssembly');
+    if (loadedVer !== v){ await loadScript(base + 'pyodide.js'); loadedVer = v; }
+    py = await loadPyodide({indexURL: base});
+    setStatus('جاهز ✓ (v' + v + ')', 'ok'); $('run').disabled = false;
+    if (!matchMedia('(pointer:coarse)').matches) run();   // على الموبايل مبنشغّلش تلقائي عشان الذاكرة
+  }catch(e){
+    attempt++;
+    setStatus('فشل تحميل Python', 'err'); $('retry').hidden = false;
+    const o = $('out'); o.textContent = ''; const d = document.createElement('div'); d.className = 'er';
+    d.textContent = 'الخطأ: ' + (e.message || e) + '\nالإصدار: ' + v + '\nالذاكرة: ' + (navigator.deviceMemory || '؟') + ' GB\nالمتصفح: ' + navigator.userAgent +
+      '\n\nجرّب: افتحه في Chrome (مش من جوه تطبيق) أو Incognito، اقفل التطبيقات التانية، وبعدها اضغط إعادة المحاولة (هيجرّب إصدار أقدم).';
+    o.appendChild(d);
+  }
+}
+$('retry').onclick = boot;
+window.addEventListener('load', boot);
 </script>
 </body>
 </html>
