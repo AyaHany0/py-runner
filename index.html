@@ -65,6 +65,7 @@ kbd{background:rgba(255,255,255,.25);border-radius:4px;padding:0 5px;font-size:1
           <option value="">أمثلة…</option>
           <option value="ex-rk4">Swing – Runge-Kutta</option>
           <option value="ex-pbp">Swing – Point by Point</option>
+          <option value="ex-pbp-clear">Swing – Point by Point (Fault Cleared)</option>
         </select></div>
       </div>
       <textarea id="code" spellcheck="false"></textarea>
@@ -171,6 +172,77 @@ plt.title("Swing Curve (Sustained Fault)")
 plt.xlabel("Time t (sec)")
 plt.ylabel("Rotor Angle delta (degrees)")
 plt.grid(True)
+plt.show()
+</script>
+<script type="text/plain" id="ex-pbp-clear">import math
+import matplotlib.pyplot as plt
+
+# ----- 1) Given data -----
+Pm = 1             # mechanical power (pu)
+H = 4              # inertia constant (MJ/MVA)
+f = 50             # frequency (Hz) - assumed
+Xg = 0.2           # generator reactance (pu)
+Xtl = 0.08         # line reactance (pu)
+V = 1              # infinite bus voltage (pu)
+I = 1 - 0.6375j    # initial current (pu)
+dt = 0.02          # time step (s)
+tc = 0.1           # fault clearing time (s)
+T = 1.0            # total simulation time (s)
+
+# ----- 2) Initial conditions -----
+Vt = V + 1j * Xtl * I           # terminal voltage
+E = Vt + 1j * Xg * I            # internal voltage E'
+Emag = abs(E)                   # magnitude of E'
+
+Pmax1 = Emag * V / (Xg + Xtl)   # Pmax before fault
+Pmax2 = 0                       # Pmax during fault
+Pmax3 = Pmax1                   # Pmax after clearing
+
+delta = math.degrees(math.asin(Pm / Pmax1))   # initial angle (degrees)
+K = 180 * f / H * dt ** 2                     # step constant
+
+print("E' =", E)
+print("delta0 =", round(delta, 3), " Pmax1 =", round(Pmax1, 4), " K =", round(K, 4))
+
+# ----- 3) Step by step -----
+N = round(T / dt) + 1           # number of time points
+nc = round(tc / dt)             # step number of fault clearing
+dd = 0                          # change in angle
+time = []
+angle = []
+
+print("t     Pa       Pa_avg   d_delta   delta")
+for n in range(N):
+    t = n * dt
+    Pa_fault = Pm - Pmax2 * math.sin(math.radians(delta))
+    Pa_post = Pm - Pmax3 * math.sin(math.radians(delta))
+
+    if n < nc:
+        Pa = Pa_fault
+    else:
+        Pa = Pa_post
+
+    Pa_avg = Pa
+    if n == 0:
+        Pa_avg = (0 + Pa) / 2
+    if n == nc:
+        Pa_avg = (Pa_fault + Pa_post) / 2
+
+    print(f"{t:.2f}  {Pa:8.4f}  {Pa_avg:8.4f}  {dd:8.3f}  {delta:8.3f}")
+    time.append(t)
+    angle.append(delta)
+
+    dd = dd + K * Pa_avg
+    delta = delta + dd
+
+# ----- 4) Plot -----
+plt.plot(time, angle, "o-")
+plt.axvline(x=tc, color="r", linestyle="--", label="Fault cleared")
+plt.xlabel("Time (s)")
+plt.ylabel("Delta (degrees)")
+plt.title("Swing Curve")
+plt.grid()
+plt.legend()
 plt.show()
 </script>
 
