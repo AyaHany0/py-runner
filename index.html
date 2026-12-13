@@ -265,16 +265,29 @@ renderParams();
 // (pyodide.js بيعيد استخدام pyodide.asm.js القديم) — عشان كده "إعادة المحاولة" بتعمل reload.
 const PYV = '0.26.4';
 const CDN = 'https://cdn.jsdelivr.net/pyodide/v' + PYV + '/full/';
-// مصادر بديلة لمكتبة بايثون القياسية: لو وصلت ناقصة أو محجوبة، Python بيقف بـ exit(1)
-const STDLIB_SRC = [
+// بصمات SHA-256 للملفات الرسمية بتاعة 0.26.4 — أي ملف مختلف يبقى اتغيّر في الطريق
+const KNOWN = {
+  zip:    '72894522b791858b9d613ac786b951d8b5094035dcf376313ea24a466810f336',
+  stored: '3e46b4a9900ecfd17235eaa279c9ca2fb0500e017abbbc2e4b52b2cef9fbab00',
+  wasm:   'b7e66a19427a55010ac3367c1b6c64b893f9826f783412945fdf0c3337f3bc94',
+  asmjs:  '919560652ed3dad3707cb3a394785da1e046fb13dc0defa162058ff230cb7eed',
+};
+// "stored" = نسخة غير مضغوطة من المكتبة القياسية: لأجهزة فك الضغط (zlib) جوه WebAssembly بيبوظ عليها
+const MODE = sessionStorage.getItem('pyMode') || localStorage.getItem('pyStdlib') || 'zip';
+// مصادر بديلة لمكتبة بايثون القياسية: لو وصلت ناقصة أو متغيرة، Python بيقف بـ exit(1)
+const STDLIB_SRC = MODE === 'stored' ? ['pyodide/python_stdlib-' + PYV + '-stored.bin'] : [
   CDN + 'python_stdlib.zip',
   'https://fastly.jsdelivr.net/pyodide/v' + PYV + '/full/python_stdlib.zip',
   'https://unpkg.com/pyodide@' + PYV + '/python_stdlib.zip',
   'pyodide/python_stdlib-' + PYV + '.bin',   // نسخة على نفس الموقع (امتداد مختلف عشان فلاتر ملفات .zip)
 ];
 const RETRY = sessionStorage.getItem('pyRetry') === '1';
-sessionStorage.removeItem('pyRetry');
+const PREV = sessionStorage.getItem('pyPrev');   // تقرير المحاولة اللي قبل الـ reload التلقائي
+['pyRetry', 'pyMode', 'pyPrev'].forEach(k => sessionStorage.removeItem(k));
 const report = [];
+const sha = async b => crypto.subtle
+  ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', b)), x => x.toString(16).padStart(2, '0')).join('')
+  : '؟';
 
 const loadScript = src => new Promise((ok, bad) => {
   const el = document.createElement('script');
@@ -298,8 +311,10 @@ async function fetchStdlib(){
     try{
       const r = await withTimeout(fetch(url, RETRY ? {cache: 'reload'} : {}), 60000, 'انتهى الوقت');
       const b = new Uint8Array(await r.arrayBuffer());
-      const ok = r.ok && zipOk(b);
-      report.push('stdlib ' + (ok ? '✓' : '✗') + ' ' + url + '\n   HTTP ' + r.status + ' | ' + b.length + ' bytes | أول بايتات: ' + hex(b) + ' | ' + (r.headers.get('content-type') || '-'));
+      const h = await sha(b), want = KNOWN[MODE];
+      const ok = r.ok && zipOk(b) && (h === '؟' || h === want);
+      report.push('stdlib ' + (ok ? '✓' : '✗') + ' ' + url + '\n   HTTP ' + r.status + ' | ' + b.length + ' bytes | أول بايتات: ' + hex(b) + ' | ' + (r.headers.get('content-type') || '-') +
+        '\n   sha256: ' + h.slice(0, 16) + '… ' + (h === want ? '= الأصلي ✓' : h === '؟' ? '(مش متاح)' : '≠ الأصلي ✗'));
       if (ok) return URL.createObjectURL(new Blob([b], {type: 'application/zip'}));
     }catch(e){ report.push('stdlib ✗ ' + url + '\n   ' + (e.message || e)); }
   }
@@ -317,17 +332,33 @@ async function boot(){
     if (typeof WebAssembly !== 'object') throw new Error('المتصفح مش بيدعم WebAssembly');
     const [stdLibURL] = await Promise.all([fetchStdlib(), loadScript(CDN + 'pyodide.js')]);
     py = await withTimeout(loadPyodide({indexURL: CDN, stdLibURL}), 120000, 'تشغيل Python أخد أكتر من دقيقتين ووقف');
-    setStatus('جاهز ✓', 'ok'); $('run').disabled = false;
+    if (MODE === 'stored') localStorage.setItem('pyStdlib', 'stored');   // اشتغلت؟ الجهاز ده يفضل عليها
+    setStatus(MODE === 'stored' ? 'جاهز ✓ (نسخة غير مضغوطة)' : 'جاهز ✓', 'ok'); $('run').disabled = false;
     if (!matchMedia('(pointer:coarse)').matches) run();   // على الموبايل مبنشغّلش تلقائي عشان الذاكرة
   }catch(e){
+    const msg = String(e.message || e), all = logs.join('\n');
+    // Python مش قادر يقرا المكتبة رغم إنها وصلت سليمة ← نجرّب مرة واحدة النسخة غير المضغوطة
+    if (MODE !== 'stored' && /init_fs_encoding|can't find encoding|No module named 'encodings'/.test(all)){
+      sessionStorage.setItem('pyPrev', 'المحاولة الأولى (مضغوطة): ' + msg + '\n' + report.join('\n') + '\n' + logs.filter(l => /Fatal|Error/.test(l)).join('\n'));
+      sessionStorage.setItem('pyMode', 'stored'); location.reload(); return;
+    }
+    if (MODE === 'stored') localStorage.removeItem('pyStdlib');
     setStatus('فشل تحميل Python', 'err'); $('retry').hidden = false; $('copyRep').hidden = false;
-    const fatal = logs.filter(l => /Fatal Python|Error|error|failed|fail/.test(l)).slice(0, 12);
+    setStatus('بيفحص الملفات…', 'busy');
+    const extra = [];
+    for (const [k, f] of [['wasm', 'pyodide.asm.wasm'], ['asmjs', 'pyodide.asm.js']]){
+      try{ const b = new Uint8Array(await (await fetch(CDN + f)).arrayBuffer()), h = await sha(b);
+        extra.push(f + ': ' + b.length + ' bytes | sha256 ' + (h === KNOWN[k] ? '= الأصلي ✓' : h === '؟' ? '(مش متاح)' : '≠ الأصلي ✗ ' + h.slice(0, 16) + '…')); }
+      catch(x){ extra.push(f + ': ' + (x.message || x)); }
+    }
+    setStatus('فشل تحميل Python', 'err');
     const o = $('out'); o.textContent = ''; const d = document.createElement('div'); d.className = 'er';
-    d.textContent = 'الخطأ: ' + (e.message || e) +
-      '\nالإصدار: ' + PYV + ' | الذاكرة: ' + (navigator.deviceMemory || '؟') + ' GB | الوقت: ' + new Date().toISOString() +
+    d.textContent = 'الخطأ: ' + msg +
+      '\nالإصدار: ' + PYV + ' | المكتبة: ' + MODE + ' | الذاكرة: ' + (navigator.deviceMemory || '؟') + ' GB | الوقت: ' + new Date().toISOString() +
       '\nالمتصفح: ' + navigator.userAgent +
-      '\n\n— الملفات —\n' + (report.join('\n') || '(مفيش)') +
-      '\n\n— رسائل Python/Pyodide —\n' + (fatal.join('\n') || '(مفيش)') +
+      (PREV ? '\n\n— ' + PREV : '') +
+      '\n\n— الملفات —\n' + (report.concat(extra).join('\n') || '(مفيش)') +
+      '\n\n— رسائل Python/Pyodide —\n' + (logs.slice(0, 40).join('\n') || '(مفيش)') +
       '\n\nجرّب: اقفل الـ VPN / حاجب الإعلانات / Private DNS (الإعدادات ← الشبكة ← DNS خاص ← إيقاف)، أو جرّب شبكة تانية (واي فاي بدل الداتا)، وبعدها اضغط إعادة المحاولة. ولو فضل يفشل اضغط "نسخ التقرير" وابعته.';
     o.appendChild(d);
   }finally{
