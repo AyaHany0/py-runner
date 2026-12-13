@@ -261,6 +261,14 @@ $('code').addEventListener('keydown', e => {
 
 $('code').value = $('ex-rk4').textContent.trim() + '\n';
 renderParams();
+// إصلاح الأجهزة اللي لغتها عربي: Pyodide بياخد اسم المنطقة الزمنية من toLocaleTimeString بلغة المتصفح،
+// فبيطلع "غرينتش+٢" بدل "GMT+2" — وPython بيفشل يحمّل موديول time ← zipimport ← المكتبة كلها ← exit(1).
+// بنخلي الاسم ده بالإنجليزي بس في الحالة دي (من غير لغة + مع timeZoneName)، وأي استخدام تاني زي ما هو.
+const _toLTS = Date.prototype.toLocaleTimeString;
+Date.prototype.toLocaleTimeString = function(locales, opts){
+  if (locales === undefined && opts && opts.timeZoneName) locales = 'en-US';
+  return _toLTS.call(this, locales, opts);
+};
 // ملاحظة: إصدار واحد بس. تحميل إصدار تاني في نفس الصفحة بيخلط ملفات الإصدارين
 // (pyodide.js بيعيد استخدام pyodide.asm.js القديم) — عشان كده "إعادة المحاولة" بتعمل reload.
 const PYV = '0.26.4';
@@ -283,7 +291,9 @@ const STDLIB_SRC = MODE === 'stored' ? ['pyodide/python_stdlib-' + PYV + '-store
 ];
 const RETRY = sessionStorage.getItem('pyRetry') === '1';
 const PREV = sessionStorage.getItem('pyPrev');   // تقرير المحاولة اللي قبل الـ reload التلقائي
-['pyRetry', 'pyMode', 'pyPrev'].forEach(k => sessionStorage.removeItem(k));
+// محاولة التشخيص بعد الفشل: Python بيطبع كل import (عشان نعرف encodings جاية منين)
+const VERBOSE = sessionStorage.getItem('pyVerbose') === '1';
+['pyRetry', 'pyMode', 'pyPrev', 'pyVerbose'].forEach(k => sessionStorage.removeItem(k));
 const report = [];
 const sha = async b => crypto.subtle
   ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', b)), x => x.toString(16).padStart(2, '0')).join('')
@@ -331,8 +341,9 @@ async function boot(){
   try{
     if (typeof WebAssembly !== 'object') throw new Error('المتصفح مش بيدعم WebAssembly');
     const [stdLibURL] = await Promise.all([fetchStdlib(), loadScript(CDN + 'pyodide.js')]);
-    py = await withTimeout(loadPyodide({indexURL: CDN, stdLibURL}), 120000, 'تشغيل Python أخد أكتر من دقيقتين ووقف');
+    py = await withTimeout(loadPyodide({indexURL: CDN, stdLibURL, ...(VERBOSE ? {env: {PYTHONVERBOSE: '1'}} : {})}), 120000, 'تشغيل Python أخد أكتر من دقيقتين ووقف');
     if (MODE === 'stored') localStorage.setItem('pyStdlib', 'stored');   // اشتغلت؟ الجهاز ده يفضل عليها
+    if (VERBOSE){ location.reload(); return; }   // نجحت في وضع التشخيص ← نعيد تحميل من غير الطباعة الزيادة
     setStatus(MODE === 'stored' ? 'جاهز ✓ (نسخة غير مضغوطة)' : 'جاهز ✓', 'ok'); $('run').disabled = false;
     if (!matchMedia('(pointer:coarse)').matches) run();   // على الموبايل مبنشغّلش تلقائي عشان الذاكرة
   }catch(e){
@@ -340,7 +351,7 @@ async function boot(){
     // Python مش قادر يقرا المكتبة رغم إنها وصلت سليمة ← نجرّب مرة واحدة النسخة غير المضغوطة
     if (MODE !== 'stored' && /init_fs_encoding|can't find encoding|No module named 'encodings'/.test(all)){
       sessionStorage.setItem('pyPrev', 'المحاولة الأولى (مضغوطة): ' + msg + '\n' + report.join('\n') + '\n' + logs.filter(l => /Fatal|Error/.test(l)).join('\n'));
-      sessionStorage.setItem('pyMode', 'stored'); location.reload(); return;
+      sessionStorage.setItem('pyMode', 'stored'); sessionStorage.setItem('pyVerbose', '1'); location.reload(); return;
     }
     if (MODE === 'stored') localStorage.removeItem('pyStdlib');
     setStatus('فشل تحميل Python', 'err'); $('retry').hidden = false; $('copyRep').hidden = false;
@@ -352,14 +363,21 @@ async function boot(){
       catch(x){ extra.push(f + ': ' + (x.message || x)); }
     }
     setStatus('فشل تحميل Python', 'err');
+    // سطور الـ verbose بتبدأ بـ "#" أو "import " — نفصلها عن رسائل الخطأ ونحتفظ باللي يخص encodings/zipimport
+    const isTrace = l => /^(#|import )/.test(l);
+    const plain = logs.filter(l => !isTrace(l)), trace = logs.filter(isTrace);
+    const key = trace.filter(l => /encodings|codecs|zipimport|python312\.zip|lib\/python3\.12/.test(l)).slice(0, 60);
+    let tz = '؟'; try{ tz = Intl.DateTimeFormat().resolvedOptions().timeZone; }catch{}
     const o = $('out'); o.textContent = ''; const d = document.createElement('div'); d.className = 'er';
     d.textContent = 'الخطأ: ' + msg +
-      '\nالإصدار: ' + PYV + ' | المكتبة: ' + MODE + ' | الذاكرة: ' + (navigator.deviceMemory || '؟') + ' GB | الوقت: ' + new Date().toISOString() +
+      '\nالإصدار: ' + PYV + ' | المكتبة: ' + MODE + (VERBOSE ? ' + تشخيص' : '') + ' | الذاكرة: ' + (navigator.deviceMemory || '؟') + ' GB | الوقت: ' + new Date().toISOString() +
       '\nالمتصفح: ' + navigator.userAgent +
+      '\nاللغات: ' + JSON.stringify(navigator.languages || [navigator.language]) + ' | المنطقة الزمنية: ' + tz + ' | الأنوية: ' + (navigator.hardwareConcurrency || '؟') + ' | المنصة: ' + (navigator.platform || '؟') +
       (PREV ? '\n\n— ' + PREV : '') +
       '\n\n— الملفات —\n' + (report.concat(extra).join('\n') || '(مفيش)') +
-      '\n\n— رسائل Python/Pyodide —\n' + (logs.slice(0, 40).join('\n') || '(مفيش)') +
-      '\n\nجرّب: اقفل الـ VPN / حاجب الإعلانات / Private DNS (الإعدادات ← الشبكة ← DNS خاص ← إيقاف)، أو جرّب شبكة تانية (واي فاي بدل الداتا)، وبعدها اضغط إعادة المحاولة. ولو فضل يفشل اضغط "نسخ التقرير" وابعته.';
+      '\n\n— رسائل Python/Pyodide —\n' + (plain.slice(0, 40).join('\n') || '(مفيش)') +
+      (trace.length ? '\n\n— تتبع الـ imports (' + trace.length + ' سطر، المهم منهم) —\n' + (key.join('\n') || '(مفيش حاجة عن encodings)') + '\n…آخر سطور:\n' + trace.slice(-8).join('\n') : '') +
+      '\n\nاضغط "نسخ التقرير" وابعته كامل.';
     o.appendChild(d);
   }finally{
     console.error = oe; console.warn = ow;
